@@ -1,29 +1,48 @@
 (() => {
   const get = id => document.getElementById(id);
+  let lastWidth = 0;
+  let lastHeight = 0;
 
   function ensureExtent() {
     const scroller = get('scroll');
     const pageWrap = get('pageWrap');
     if (!scroller || !pageWrap) return null;
+
+    scroller.style.overflowAnchor = 'none';
+    pageWrap.style.position = 'absolute';
+    pageWrap.style.left = '0';
+    pageWrap.style.top = '0';
+
     let extent = get('scrollExtent');
     if (!extent) {
       extent = document.createElement('div');
       extent.id = 'scrollExtent';
       scroller.insertBefore(extent, pageWrap);
     }
+
+    // This element participates in normal layout. It is not absolute and not
+    // visibility:hidden, because iOS/Edge may otherwise remove it from the
+    // effective scroll range and snap the scroll position back.
     Object.assign(extent.style, {
-      position: 'absolute', left: '0', top: '0', width: '1px', height: '1px',
-      pointerEvents: 'none', opacity: '0'
+      display: 'block',
+      position: 'relative',
+      left: '0',
+      top: '0',
+      minWidth: '1px',
+      minHeight: '1px',
+      pointerEvents: 'none',
+      opacity: '0.001',
+      overflowAnchor: 'none'
     });
     return extent;
   }
 
   function visibleSize(el) {
     if (!el) return { w: 0, h: 0 };
-    const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return { w: 0, h: 0 };
-    const r = el.getBoundingClientRect();
-    return { w: r.width, h: r.height };
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return { w: 0, h: 0 };
+    const rect = el.getBoundingClientRect();
+    return { w: rect.width, h: rect.height };
   }
 
   function update() {
@@ -32,38 +51,58 @@
     const extent = ensureExtent();
     if (!scroller || !pageWrap || !extent) return;
 
-    const page = pageWrap.getBoundingClientRect();
+    const canvas = get('pdf');
+    const canvasRect = canvas ? canvas.getBoundingClientRect() : pageWrap.getBoundingClientRect();
+    const pageStyle = getComputedStyle(pageWrap);
+    const ml = parseFloat(pageStyle.marginLeft) || 0;
+    const mr = parseFloat(pageStyle.marginRight) || 0;
+    const mt = parseFloat(pageStyle.marginTop) || 0;
+    const mb = parseFloat(pageStyle.marginBottom) || 0;
+
+    // Preserve the original page margin while pageWrap is absolutely positioned.
+    pageWrap.style.left = ml + 'px';
+    pageWrap.style.top = mt + 'px';
+    pageWrap.style.margin = '0';
+
     const topFixed = visibleSize(get('top'));
     const leftFixed = visibleSize(get('left'));
-    const cs = getComputedStyle(pageWrap);
-    const marginLeft = parseFloat(cs.marginLeft) || 0;
-    const marginRight = parseFloat(cs.marginRight) || 0;
-    const marginTop = parseFloat(cs.marginTop) || 0;
-    const marginBottom = parseFloat(cs.marginBottom) || 0;
 
-    // To bring the last content to the frozen boundary, the trailing space must
-    // equal the visible viewport minus the frozen area, not the frozen area's size.
+    // The full remaining viewport is required after the last row/column.
     const trailingX = Math.max(0, scroller.clientWidth - leftFixed.w);
     const trailingY = Math.max(0, scroller.clientHeight - topFixed.h);
+    const width = Math.ceil(ml + canvasRect.width + trailingX + mr);
+    const height = Math.ceil(mt + canvasRect.height + trailingY + mb);
 
-    extent.style.width = Math.ceil(marginLeft + page.width + trailingX + marginRight) + 'px';
-    extent.style.height = Math.ceil(marginTop + page.height + trailingY + marginBottom) + 'px';
+    if (width !== lastWidth) {
+      extent.style.width = width + 'px';
+      lastWidth = width;
+    }
+    if (height !== lastHeight) {
+      extent.style.height = height + 'px';
+      lastHeight = height;
+    }
   }
 
   function start() {
     ensureExtent();
     update();
-    const targets = ['scroll', 'top', 'left', 'corner', 'body', 'pageWrap']
+
+    const targets = ['scroll', 'top', 'left', 'corner', 'body', 'pageWrap', 'pdf']
       .map(get).filter(Boolean);
-    const mo = new MutationObserver(update);
-    targets.forEach(el => mo.observe(el, { attributes: true, attributeFilter: ['style', 'class'] }));
+    const mutations = new MutationObserver(() => requestAnimationFrame(update));
+    targets.forEach(el => mutations.observe(el, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'width', 'height']
+    }));
+
     if ('ResizeObserver' in window) {
-      const ro = new ResizeObserver(update);
-      targets.forEach(el => ro.observe(el));
+      const sizes = new ResizeObserver(() => requestAnimationFrame(update));
+      targets.forEach(el => sizes.observe(el));
     }
+
     addEventListener('resize', update);
     addEventListener('orientationchange', () => setTimeout(update, 250));
-    setInterval(update, 800);
+    setInterval(update, 1200);
   }
 
   document.readyState === 'loading'
